@@ -1,0 +1,148 @@
+{
+  "_comment": "Каталог источников радара. kind=rss — парсим фид; kind=html — парсим индексную страницу и достаём (url, date). verify=jsonld — после фильтра по окну добираем точный title/date со страницы поста.",
+  "sources": [
+    {
+      "id": "anthropic-engineering",
+      "name": "Anthropic Engineering",
+      "tier": 1,
+      "kind": "html",
+      "index_url": "https://www.anthropic.com/engineering",
+      "link_pattern": "/engineering/[a-zA-Z0-9-]{6,}",
+      "base": "https://www.anthropic.com",
+      "verify": "jsonld",
+      "note": "Главный источник фундаментальных постов про harness, память, long-running агентов. RSS нет."
+    },
+    {
+      "id": "anthropic-research",
+      "name": "Anthropic Research",
+      "tier": 1,
+      "kind": "html",
+      "index_url": "https://www.anthropic.com/research",
+      "link_pattern": "/research/[a-zA-Z0-9-]{6,}",
+      "base": "https://www.anthropic.com",
+      "verify": "jsonld",
+      "note": "Исследовательские публикации: интерпретируемость, агентная безопасность, autonomy."
+    },
+    {
+      "id": "claude-blog",
+      "name": "Claude Blog",
+      "tier": 1,
+      "kind": "html",
+      "index_url": "https://claude.com/blog",
+      "link_pattern": "/blog/[a-z0-9-]{8,}",
+      "base": "https://claude.com",
+      "verify": "jsonld",
+      "note": "Смесь фич и инженерных разборов. Фундаментальное ищем по слагам: context, memory, agent, harness, verification, migration."
+    },
+    {
+      "id": "cursor-blog",
+      "name": "Cursor Blog",
+      "tier": 1,
+      "kind": "html",
+      "index_url": "https://cursor.com/blog",
+      "link_pattern": "/blog/[a-z0-9-]{3,}",
+      "base": "https://cursor.com",
+      "verify": "jsonld",
+      "note": "Редко, но метко: agent swarms, reward hacking, agent autonomy. JSON-LD с точной датой на странице поста."
+    },
+    {
+      "id": "openai-devs",
+      "name": "OpenAI Developers",
+      "tier": 1,
+      "kind": "html",
+      "index_url": "https://developers.openai.com/blog",
+      "link_pattern": "/blog/[a-z0-9-]{6,}",
+      "base": "https://developers.openai.com",
+      "verify": "jsonld",
+      "note": "Практика Codex, long-horizon задачи, skills+compaction. RSS на /rss.xml есть, но покрывает только /learn и отстаёт — берём HTML-индекс."
+    },
+    {
+      "id": "langchain",
+      "name": "LangChain",
+      "tier": 1,
+      "kind": "rss",
+      "index_url": "https://www.langchain.com/blog/rss.xml",
+      "note": "Deep Agents, эвалы агентов, LangGraph. Высокая плотность фундаментального."
+    },
+    {
+      "id": "amp",
+      "name": "Amp (Sourcegraph)",
+      "tier": 1,
+      "kind": "rss",
+      "index_url": "https://ampcode.com/news.rss",
+      "note": "Почти ежедневные короткие посты про harness и оркестрацию. Много шума, но идеи первого порядка."
+    },
+    {
+      "id": "cognition",
+      "name": "Cognition (Devin)",
+      "tier": 2,
+      "kind": "html",
+      "index_url": "https://cognition.com/blog",
+      "link_pattern": "/blog/[a-z0-9-]{4,}",
+      "base": "https://cognition.com",
+      "verify": "jsonld",
+      "note": "Периодически выдаёт сильные инженерные посты (Fusion, SWE-модели). Много корпоративных новостей."
+    },
+    {
+      "id": "factory",
+      "name": "Factory (Droid)",
+      "tier": 2,
+      "kind": "html",
+      "index_url": "https://www.factory.ai/news",
+      "link_pattern": "/news/(?!layout-|page-)[a-z0-9-]{4,}",
+      "base": "https://www.factory.ai",
+      "verify": "jsonld",
+      "note": "Категория Engineering в ленте — там agent memory, incident-агенты, secret detection."
+    },
+    {
+      "id": "openai-news",
+      "name": "OpenAI News/Research",
+      "tier": 2,
+      "kind": "rss",
+      "index_url": "https://openai.com/news/rss.xml",
+      "note": "Много продуктовых анонсов, фундаментальное — в разделе research."
+    },
+    {
+      "id": "deepmind",
+      "name": "Google DeepMind",
+      "tier": 2,
+      "kind": "rss",
+      "index_url": "https://deepmind.google/blog/rss.xml",
+      "note": "Модели и наука. Агентная тематика редка, но когда есть — глубокая."
+    },
+    {
+      "id": "google-research",
+      "name": "Google Research",
+      "tier": 3,
+      "kind": "html",
+      "index_url": "https://research.google/blog/",
+      "link_pattern": "/blog/[a-z0-9-]{6,}",
+      "base": "https://research.google",
+      "verify": "jsonld"
+    },
+    {
+      "id": "microsoft-research",
+      "name": "Microsoft Research",
+      "tier": 3,
+      "kind": "rss",
+      "index_url": "https://www.microsoft.com/en-us/research/feed/",
+      "note": "Мульти-агентные системы, AutoGen/Magentic."
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face Blog",
+      "tier": 3,
+      "kind": "rss",
+      "index_url": "https://huggingface.co/blog/feed.xml",
+      "note": "Открытые агентные фреймворки, smolagents, воспроизводимые эвалы."
+    },
+    {
+      "id": "simonwillison",
+      "name": "Simon Willison (агрегатор)",
+      "tier": 3,
+      "kind": "rss",
+      "index_url": "https://simonwillison.net/atom/everything/",
+      "note": "Не первоисточник, но ловит то, что радар пропустил: ссылки на посты лабораторий с разбором."
+    }
+  ]
+}
