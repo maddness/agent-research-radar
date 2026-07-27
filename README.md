@@ -1,6 +1,6 @@
 # agent-research-radar
 
-Скилл для Claude Code, который следит за техническими блогами AI-лабораторий и
+Скилл для Claude Code и Codex, который следит за техническими блогами AI-лабораторий и
 приносит **только фундаментальные посты про автономных агентов** — архитектуру,
 память, длинные горизонты, оркестрацию, экономику прогона, эвалы. Продуктовые
 анонсы, релизы моделей и кейсы без механики отсекаются.
@@ -33,7 +33,7 @@
    может быть и чатом, и архитектурой разделяемого состояния между агентами.
 
 ```bash
-# всё за последнюю полную неделю (пн–вс)
+# всё за неделю, закончившуюся последним наступившим воскресеньем
 python3 scripts/radar.py collect --json /tmp/radar.json
 
 # только ядро источников, быстро
@@ -75,13 +75,16 @@ python3 scripts/radar.py seen --list
 
 ```bash
 git clone https://github.com/maddness/agent-research-radar.git ~/.claude/skills/agent-research-radar
+# или для Codex
+git clone https://github.com/maddness/agent-research-radar.git ~/.codex/skills/agent-research-radar
 ```
 
-Дальше скилл подхватывается Claude Code автоматически и триггерится на «радар»,
+Дальше скилл подхватывается агентом автоматически и триггерится на «радар»,
 «дайджест», «что нового в блогах про агентов» и подобное.
 
-Состояние дедупликации хранится в `~/.claude/agent-research-radar/seen.json` —
-повторные прогоны приносят только то, что ещё не показывали.
+Состояние дедупликации хранится отдельно: в `~/.claude/agent-research-radar/seen.json`
+для Claude Code и в `~/.codex/agent-research-radar/seen.json` для Codex. Путь можно задать через
+`AGENT_RESEARCH_RADAR_STATE_DIR`; URL перед сравнением канонизируются.
 
 ## Структура
 

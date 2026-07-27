@@ -62,7 +62,8 @@
       "tier": 1,
       "kind": "rss",
       "index_url": "https://www.langchain.com/blog/rss.xml",
-      "note": "Deep Agents, эвалы агентов, LangGraph. Высокая плотность фундаментального."
+      "verify": "jsonld",
+      "note": "Deep Agents, эвалы агентов, LangGraph. RSS может отдавать дату обновления, поэтому дата перепроверяется по странице поста."
     },
     {
       "id": "amp",
