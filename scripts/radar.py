@@ -12,8 +12,8 @@
     radar.py seen --add URL[,URL...] | --clear | --list
     radar.py check          # health-check источников: что живо, что отвалилось
 
-Окно по умолчанию: прошлый понедельник .. это воскресенье (ISO-неделя, в которую
-попадает «вчера»), то есть последняя полная рабочая неделя.
+Окно по умолчанию: понедельник .. последнее наступившее воскресенье.
+В воскресенье берётся текущая неделя, в остальные дни — предыдущая.
 """
 
 from __future__ import annotations
@@ -28,12 +28,33 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES_PATH = os.path.join(HERE, "sources.json")
-STATE_DIR = os.path.expanduser("~/.claude/agent-research-radar")
+
+
+def resolve_state_dir() -> str:
+    """Каталог seen-состояния: явный override, затем каталог активного агента."""
+    configured = os.environ.get("AGENT_RESEARCH_RADAR_STATE_DIR")
+    if configured:
+        return os.path.abspath(os.path.expanduser(configured))
+
+    codex_home = os.environ.get("CODEX_HOME")
+    default_codex_home = os.path.realpath(os.path.expanduser("~/.codex"))
+    installed_under_codex = os.path.realpath(HERE).startswith(default_codex_home + os.sep)
+    if codex_home or installed_under_codex:
+        root = os.path.abspath(os.path.expanduser(codex_home or default_codex_home))
+        return os.path.join(root, "agent-research-radar")
+
+    claude_home = os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")
+    return os.path.join(os.path.abspath(os.path.expanduser(claude_home)),
+                        "agent-research-radar")
+
+
+STATE_DIR = resolve_state_dir()
 SEEN_PATH = os.path.join(STATE_DIR, "seen.json")
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " \
@@ -117,13 +138,12 @@ def parse_date(text: str):
     return None
 
 
-def default_window():
-    """Прошлый понедельник .. воскресенье — последняя полная неделя относительно
-    сегодняшнего дня. Если сегодня воскресенье — берём текущую неделю целиком."""
-    today = dt.date.today()
-    # понедельник текущей ISO-недели
-    monday = today - dt.timedelta(days=today.weekday())
-    sunday = monday + dt.timedelta(days=6)
+def default_window(today: dt.date | None = None):
+    """Неделя, заканчивающаяся последним наступившим воскресеньем."""
+    today = today or dt.date.today()
+    days_since_sunday = (today.weekday() + 1) % 7
+    sunday = today - dt.timedelta(days=days_since_sunday)
+    monday = sunday - dt.timedelta(days=6)
     return monday, sunday
 
 
@@ -217,6 +237,28 @@ def slug_title(url: str) -> str:
     return slug.replace("-", " ").strip()
 
 
+TRACKING_QUERY_KEYS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+
+
+def canonicalize_url(url: str) -> str:
+    """Каноничный URL для дедупа: без fragment, tracking-параметров и хвостового slash."""
+    raw = url.strip()
+    if not raw:
+        return raw
+    parts = urllib.parse.urlsplit(raw)
+    path = parts.path or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    query = urllib.parse.urlencode([
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in TRACKING_QUERY_KEYS
+    ], doseq=True)
+    return urllib.parse.urlunsplit((
+        parts.scheme.lower(), parts.netloc.lower(), path, query, ""
+    ))
+
+
 JSONLD_TITLE_RX = re.compile(r'"headline"\s*:\s*"([^"]{4,300})"')
 OGTITLE_RX = re.compile(r'property="og:title"\s+content="([^"]{4,300})"')
 OGTITLE_RX2 = re.compile(r'content="([^"]{4,300})"\s+property="og:title"')
@@ -267,15 +309,29 @@ def verify_jsonld(item: dict) -> dict:
 def load_seen() -> dict:
     try:
         with open(SEEN_PATH, encoding="utf-8") as f:
-            return json.load(f)
+            raw = json.load(f)
     except (OSError, ValueError):
         return {"urls": {}}
+    urls = raw.get("urls", {}) if isinstance(raw, dict) else {}
+    if not isinstance(urls, dict):
+        return {"urls": {}}
+    normalized = {}
+    for url, shown_at in urls.items():
+        canonical = canonicalize_url(url)
+        if canonical:
+            normalized[canonical] = max(str(shown_at), normalized.get(canonical, ""))
+    return {"urls": normalized}
 
 
 def save_seen(state: dict) -> None:
     os.makedirs(STATE_DIR, exist_ok=True)
+    normalized = {}
+    for url, shown_at in state.get("urls", {}).items():
+        canonical = canonicalize_url(url)
+        if canonical:
+            normalized[canonical] = max(str(shown_at), normalized.get(canonical, ""))
     with open(SEEN_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1)
+        json.dump({"urls": normalized}, f, ensure_ascii=False, indent=1)
 
 
 # --------------------------------------------------------------------------- collect
@@ -302,11 +358,14 @@ def collect_source(source: dict, since: dt.date, until: dt.date,
         return d is not None and since <= d <= until
 
     if source.get("verify") == "jsonld":
-        # кандидаты: попавшие в окно по дате из индекса + все без даты (индекс мог
-        # не отдать дату — проверим по странице поста, но с предохранителем)
-        undated = [i for i in items if i["date"] is None][:MAX_VERIFY]
-        dated = [i for i in items if in_window(i["date"])]
-        todo = (dated + undated)[:MAX_VERIFY]
+        if ignore_window:
+            # --all обещает весь индекс, поэтому не режем его текущим окном и MAX_VERIFY.
+            todo = items
+        else:
+            # Добираем точную дату для попавших в окно и недатированных записей.
+            undated = [i for i in items if i["date"] is None][:MAX_VERIFY]
+            dated = [i for i in items if in_window(i["date"])]
+            todo = (dated + undated)[:MAX_VERIFY]
         if todo:
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
                 todo = list(ex.map(verify_jsonld, todo))
@@ -346,7 +405,7 @@ def cmd_collect(args) -> int:
     items, fresh = [], []
     for r in results:
         for it in r["items"]:
-            it["seen_before"] = it["url"] in seen["urls"]
+            it["seen_before"] = canonicalize_url(it["url"]) in seen["urls"]
             items.append(it)
             if not it["seen_before"]:
                 fresh.append(it)
@@ -403,7 +462,7 @@ def cmd_seen(args) -> int:
     elif args.add:
         today = dt.date.today().isoformat()
         for u in args.add.split(","):
-            u = u.strip()
+            u = canonicalize_url(u)
             if u:
                 state["urls"][u] = today
         save_seen(state)
