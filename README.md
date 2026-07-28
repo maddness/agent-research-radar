@@ -88,6 +88,7 @@ git clone https://github.com/maddness/agent-research-radar.git ~/.codex/skills/a
 ```
 SKILL.md                       рабочий цикл: окно → сбор → триаж → чтение → дайджест
 scripts/radar.py               коллектор (stdlib, только GET)
+scripts/test_radar.py          проверка сбора на локальном сервере, без сети
 scripts/sources.json           каталог источников
 references/relevance.md        рубрика отсева: три корзины, 10 осей, матрица скоринга
 references/sources.md          зачем каждый источник и где его грабли
