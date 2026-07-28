@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Коллектор радара публикаций: собирает кандидатов из RSS-фидов и HTML-индексов
-блогов AI-лабораторий и продуктовых команд, фильтрует по окну дат, режет уже
-виденное и отдаёт JSON для дальнейшей триажной работы агента.
+блогов AI-лабораторий и продуктовых команд, фильтрует по окну дат и отдаёт JSON
+для дальнейшей триажной работы агента.
+
+Состояния между прогонами нет: одно и то же окно всегда даёт один и тот же набор
+кандидатов, ничего не прячется как «уже показанное».
 
 Только stdlib. Ничего не пишет в сеть, только GET.
 
@@ -9,7 +12,6 @@
     radar.py collect [--since YYYY-MM-DD] [--until YYYY-MM-DD]
                      [--tier N] [--source ID[,ID...]] [--all] [--json PATH]
     radar.py sources
-    radar.py seen --add URL[,URL...] | --clear | --list
     radar.py check          # health-check источников: что живо, что отвалилось
 
 Окно по умолчанию: понедельник .. последнее наступившее воскресенье.
@@ -35,27 +37,6 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES_PATH = os.path.join(HERE, "sources.json")
 
-
-def resolve_state_dir() -> str:
-    """Каталог seen-состояния: явный override, затем каталог активного агента."""
-    configured = os.environ.get("AGENT_RESEARCH_RADAR_STATE_DIR")
-    if configured:
-        return os.path.abspath(os.path.expanduser(configured))
-
-    codex_home = os.environ.get("CODEX_HOME")
-    default_codex_home = os.path.realpath(os.path.expanduser("~/.codex"))
-    installed_under_codex = os.path.realpath(HERE).startswith(default_codex_home + os.sep)
-    if codex_home or installed_under_codex:
-        root = os.path.abspath(os.path.expanduser(codex_home or default_codex_home))
-        return os.path.join(root, "agent-research-radar")
-
-    claude_home = os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")
-    return os.path.join(os.path.abspath(os.path.expanduser(claude_home)),
-                        "agent-research-radar")
-
-
-STATE_DIR = resolve_state_dir()
-SEEN_PATH = os.path.join(STATE_DIR, "seen.json")
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " \
      "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -304,36 +285,6 @@ def verify_jsonld(item: dict) -> dict:
     return item
 
 
-# ---------------------------------------------------------------------------- state
-
-def load_seen() -> dict:
-    try:
-        with open(SEEN_PATH, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        return {"urls": {}}
-    urls = raw.get("urls", {}) if isinstance(raw, dict) else {}
-    if not isinstance(urls, dict):
-        return {"urls": {}}
-    normalized = {}
-    for url, shown_at in urls.items():
-        canonical = canonicalize_url(url)
-        if canonical:
-            normalized[canonical] = max(str(shown_at), normalized.get(canonical, ""))
-    return {"urls": normalized}
-
-
-def save_seen(state: dict) -> None:
-    os.makedirs(STATE_DIR, exist_ok=True)
-    normalized = {}
-    for url, shown_at in state.get("urls", {}).items():
-        canonical = canonicalize_url(url)
-        if canonical:
-            normalized[canonical] = max(str(shown_at), normalized.get(canonical, ""))
-    with open(SEEN_PATH, "w", encoding="utf-8") as f:
-        json.dump({"urls": normalized}, f, ensure_ascii=False, indent=1)
-
-
 # --------------------------------------------------------------------------- collect
 
 def load_sources() -> list[dict]:
@@ -401,14 +352,15 @@ def cmd_collect(args) -> int:
         results = list(ex.map(
             lambda s: collect_source(s, since, until, args.all), sources))
 
-    seen = load_seen()
-    items, fresh = [], []
+    # дедуп в пределах прогона: один и тот же пост может прийти из двух лент
+    items, by_url = [], {}
     for r in results:
         for it in r["items"]:
-            it["seen_before"] = canonicalize_url(it["url"]) in seen["urls"]
+            key = canonicalize_url(it["url"])
+            if key and key in by_url:
+                continue
+            by_url[key] = it
             items.append(it)
-            if not it["seen_before"]:
-                fresh.append(it)
 
     items.sort(key=lambda i: (i.get("date") or "", -i.get("tier", 3)), reverse=True)
     payload = {
@@ -416,14 +368,14 @@ def cmd_collect(args) -> int:
         "generated_for_date": dt.date.today().isoformat(),
         "sources_ok": [r["id"] for r in results if not r["error"]],
         "sources_failed": {r["id"]: r["error"] for r in results if r["error"]},
-        "counts": {"total": len(items), "unseen": len(fresh)},
+        "counts": {"total": len(items)},
         "items": items,
     }
     out = json.dumps(payload, ensure_ascii=False, indent=1)
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             f.write(out)
-        print(f"{len(items)} кандидатов ({len(fresh)} новых) -> {args.json}")
+        print(f"{len(items)} кандидатов -> {args.json}")
         if payload["sources_failed"]:
             print("отвалились:", ", ".join(payload["sources_failed"]))
     else:
@@ -454,26 +406,6 @@ def cmd_check(_args) -> int:
     return 0
 
 
-def cmd_seen(args) -> int:
-    state = load_seen()
-    if args.clear:
-        save_seen({"urls": {}})
-        print("seen очищен")
-    elif args.add:
-        today = dt.date.today().isoformat()
-        for u in args.add.split(","):
-            u = canonicalize_url(u)
-            if u:
-                state["urls"][u] = today
-        save_seen(state)
-        print(f"добавлено, всего в seen: {len(state['urls'])}")
-    else:
-        for u, d in sorted(state["urls"].items(), key=lambda kv: kv[1], reverse=True):
-            print(f"{d}  {u}")
-        print(f"-- всего {len(state['urls'])}", file=sys.stderr)
-    return 0
-
-
 def main() -> int:
     p = argparse.ArgumentParser(description="Радар публикаций про AI-агентов")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -492,12 +424,6 @@ def main() -> int:
 
     k = sub.add_parser("check", help="health-check источников")
     k.set_defaults(func=cmd_check)
-
-    sn = sub.add_parser("seen", help="состояние дедупликации")
-    sn.add_argument("--add")
-    sn.add_argument("--clear", action="store_true")
-    sn.add_argument("--list", action="store_true")
-    sn.set_defaults(func=cmd_seen)
 
     args = p.parse_args()
     return args.func(args)
