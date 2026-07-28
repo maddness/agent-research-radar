@@ -46,9 +46,20 @@ MAX_VERIFY = 40  # предохранитель: сколько страниц �
 
 # --------------------------------------------------------------------------- net
 
-def fetch(url: str) -> str:
-    """GET с распаковкой. Часть CDN (claude.com) отдаёт HTTP 103 Early Hints,
-    на которых urllib падает — для таких хостов подстраховываемся curl."""
+class SourceUnavailable(RuntimeError):
+    """Источник не отдал контент: HTTP-ошибка или anti-bot заглушка."""
+
+
+# curl дописывает метаданные ответа после тела: код и конечный URL после редиректов.
+CURL_META = "\n<<<radar-meta:"
+CURL_META_RX = re.compile(re.escape(CURL_META) + r"(\d{3})\|(\S*)>>>\s*\Z")
+
+
+def fetch(url: str) -> tuple[str, str]:
+    """GET с распаковкой. Возвращает (тело, конечный URL после редиректов).
+
+    Часть CDN (claude.com) отдаёт HTTP 103 Early Hints, на которых urllib
+    падает — для таких хостов подстраховываемся curl."""
     try:
         req = urllib.request.Request(url, headers={
             "User-Agent": UA,
@@ -59,6 +70,7 @@ def fetch(url: str) -> str:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             raw = resp.read()
             enc = (resp.headers.get("Content-Encoding") or "").lower()
+            final_url = resp.geturl() or url
         if enc == "gzip":
             raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read()
         elif enc == "deflate":
@@ -66,17 +78,33 @@ def fetch(url: str) -> str:
                 raw = zlib.decompress(raw)
             except zlib.error:
                 raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-        return raw.decode("utf-8", errors="replace")
+        return raw.decode("utf-8", errors="replace"), final_url
     except Exception:  # noqa: BLE001
+        # Сюда попадают и Early Hints, и 4xx: у curl другой TLS-отпечаток, часть
+        # хостов пускает именно его. Если и он упрётся в ошибку — это сбой
+        # источника, и fetch_curl поднимет исключение вместо пустой страницы.
         return fetch_curl(url)
 
 
-def fetch_curl(url: str) -> str:
+def fetch_curl(url: str) -> tuple[str, str]:
+    """Откат на curl с явной проверкой кода ответа.
+
+    Без проверки anti-bot заглушка (HTTP 403 + тело на 30 КБ) разбирается как
+    обычная страница, находит ноль ссылок и уходит в отчёт как «источник ok,
+    публикаций нет». Тихо пропущенный источник читается как «там ничего не
+    выходило» — это дезинформация, поэтому 4xx/5xx поднимаем исключением."""
     out = subprocess.run(
         ["curl", "-sS", "--compressed", "-L", "--max-time", str(TIMEOUT),
-         "-A", UA, url],
+         "-A", UA, "-w", CURL_META + "%{http_code}|%{url_effective}>>>", url],
         capture_output=True, check=True)
-    return out.stdout.decode("utf-8", errors="replace")
+    body = out.stdout.decode("utf-8", errors="replace")
+    m = CURL_META_RX.search(body)
+    if not m:  # неожиданный формат -w: не выдумываем статус, отдаём как есть
+        return body, url
+    status, final_url = int(m.group(1)), m.group(2) or url
+    if status >= 400:
+        raise SourceUnavailable(f"HTTP {status}")
+    return body[:m.start()], final_url
 
 
 # -------------------------------------------------------------------------- dates
@@ -253,9 +281,18 @@ DATE_META_RXS = [
 def verify_jsonld(item: dict) -> dict:
     """Добираем точный заголовок и дату со страницы поста."""
     try:
-        html = fetch(item["url"])
+        html, final_url = fetch(item["url"])
     except Exception as e:  # noqa: BLE001 — сеть, любой сбой не должен валить прогон
         item["verify_error"] = f"{type(e).__name__}: {e}"
+        return item
+    if urllib.parse.urlsplit(final_url).netloc.lower() != \
+            urllib.parse.urlsplit(item["url"]).netloc.lower():
+        # Пост увели на другой хост. Живой пример: часть материалов
+        # anthropic.com/engineering отдаёт 308 в документацию на code.claude.com.
+        # Метаданные чужой страницы к посту отношения не имеют, а слабый разбор
+        # даты по тексту ещё и затирает корректную дату из индекса — так пост
+        # 2025 года приезжает в недельный дайджест 2026-го.
+        item["redirected_offsite"] = final_url
         return item
     for rx in (JSONLD_TITLE_RX, OGTITLE_RX, OGTITLE_RX2):
         m = rx.search(html)
@@ -297,13 +334,20 @@ def collect_source(source: dict, since: dt.date, until: dt.date,
     result = {"id": source["id"], "name": source["name"], "tier": source.get("tier", 3),
               "items": [], "error": None, "raw_count": 0}
     try:
-        body = fetch(source["index_url"])
+        body, _ = fetch(source["index_url"])
     except Exception as e:  # noqa: BLE001
         result["error"] = f"{type(e).__name__}: {e}"
         return result
 
     items = parse_rss(body, source) if source["kind"] == "rss" else parse_html_index(body, source)
     result["raw_count"] = len(items)
+    if not items:
+        # Ноль ссылок на индексе живого блога — это не «за окно ничего не вышло»,
+        # а сломанный сбор: заглушка с HTTP 200, сменившаяся вёрстка или уехавший
+        # link_pattern. Отправляем в sources_failed, чтобы дайджест сказал об этом
+        # вслух, а не выдал молчание за отсутствие публикаций.
+        result["error"] = "индекс разобран в 0 ссылок (заглушка или сменилась вёрстка)"
+        return result
 
     def in_window(d):
         return d is not None and since <= d <= until
